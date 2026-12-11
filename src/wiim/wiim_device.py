@@ -55,7 +55,7 @@ from .exceptions import (
     WiimRequestException,
 )
 from .handler import parse_last_change_event
-from .manufacturers import get_info_from_project
+from .manufacturers import MODELS_WIIM_MINI, get_info_from_project
 from .models import (
     WiimDeviceDiagnostics,
     WiimGroupRole,
@@ -75,6 +75,13 @@ if TYPE_CHECKING:
     from .controller import WiimController
 
 DEFAULT_AVAILABILITY_POLLING_INTERVAL = 60
+
+_MINI_INPUT_COMMANDS = {
+    "Network": "wifi",
+    "Bluetooth": "bluetooth",
+    "Aux In": "line-in",
+}
+_MINI_OUTPUT_NAMES = {1: "Optical Out", 2: "Aux Out"}
 
 GeneralEventCallback = Callable[["WiimDevice"], None]
 UpnpServiceEventCallback = Callable[[UpnpService, list[UpnpStateVariable]], None]
@@ -200,7 +207,8 @@ class WiimDevice:
         """Return the best model name available for capability lookups."""
         model_name = self.model_name
         if (
-            model_name in SUPPORTED_INPUT_MODES_BY_MODEL
+            model_name == MODELS_WIIM_MINI
+            or model_name in SUPPORTED_INPUT_MODES_BY_MODEL
             or model_name in SUPPORTED_OUTPUT_MODES_BY_MODEL
         ):
             return model_name
@@ -209,6 +217,10 @@ class WiimDevice:
             return wiimDeviceType.get(self._udn[5:13], model_name)
 
         return model_name
+
+    @property
+    def _is_wiim_mini(self) -> bool:
+        return self._supported_model_name() == MODELS_WIIM_MINI
 
     def attach_controller(self, controller: WiimController | None) -> None:
         """Attach or detach the managing controller for group-aware behavior."""
@@ -447,8 +459,8 @@ class WiimDevice:
                     self.name,
                 )
 
-            await self.async_refresh_audio_capabilities()
             await self.async_update_http_status()
+            await self.async_refresh_audio_capabilities()
             if self._event_handler_started:
                 await self._fetch_initial_upnp_states()
 
@@ -788,7 +800,12 @@ class WiimDevice:
                     output_mode_val = body.get("output_mode")
                     if output_mode_val is not None:
                         try:
-                            if self._output_capabilities is not None:
+                            if self._is_wiim_mini:
+                                self._output_mode = {
+                                    "AUDIO_OUTPUT_SPDIF_MODE": _MINI_OUTPUT_NAMES[1],
+                                    "AUDIO_OUTPUT_AUX_MODE": _MINI_OUTPUT_NAMES[2],
+                                }.get(output_mode_val, "Other Out")
+                            elif self._output_capabilities is not None:
                                 name = self._match_output_capability(
                                     {
                                         **body,
@@ -1031,6 +1048,8 @@ class WiimDevice:
                 event_data["PlaybackStorageMedium"], 1
             )
             new_mode = InputMode(playMedium)  # type: ignore[call-arg]
+            if self._is_wiim_mini and new_mode == InputMode.LINE_IN:
+                new_mode = InputMode.AUX_IN
             self._play_mode = new_mode.display_name  # type: ignore[attr-defined]
 
         # Prioritize AVTransportURIMetaData for media metadata if available, otherwise fallback to CurrentTrackMetaData
@@ -1254,7 +1273,7 @@ class WiimDevice:
 
     async def async_refresh_audio_capabilities(self) -> None:
         """Refresh optional device capabilities, retaining cached or legacy defaults."""
-        if self._http_api is None:
+        if self._http_api is None or self._is_wiim_mini:
             return
 
         try:
@@ -1395,7 +1414,17 @@ class WiimDevice:
             http_play_mode_str = self._player_properties.get(
                 PlayerAttribute.PLAYBACK_MODE
             )
-            if http_play_mode_str:
+            if self._is_wiim_mini:
+                if (
+                    mini_mode := player_data.get(PlayerAttribute.PLAYBACK_MODE)
+                ) not in (
+                    None,
+                    "",
+                ):
+                    self._play_mode = {"40": "Aux In", "41": "Bluetooth"}.get(
+                        str(mini_mode), "Network"
+                    )
+            elif http_play_mode_str:
                 try:
                     self._play_mode = get_input_mode_from_playing_mode(
                         http_play_mode_str
@@ -1608,11 +1637,16 @@ class WiimDevice:
             for mode in InputMode  # type: ignore[attr-defined]
         }
 
-        command_map = (
-            self._input_capabilities
-            if self._input_capabilities is not None
-            else DISPLAY_TO_COMMAND
-        )
+        if self._is_wiim_mini:
+            if input_mode == "Line In":
+                input_mode = "Aux In"
+            command_map = _MINI_INPUT_COMMANDS
+        else:
+            command_map = (
+                self._input_capabilities
+                if self._input_capabilities is not None
+                else DISPLAY_TO_COMMAND
+            )
         http_mode_val = command_map.get(input_mode)
         if http_mode_val is None:
             raise WiimDeviceException(f"Unsupported input mode: {input_mode}")
@@ -1650,7 +1684,8 @@ class WiimDevice:
     async def async_set_output_mode(self, output_mode: str) -> None:
         """Set this device's hardware output independently of its group."""
 
-        if self._output_capabilities is not None:
+        is_mini = self._is_wiim_mini
+        if not is_mini and self._output_capabilities is not None:
             output = self._output_capabilities.get(output_mode)
             if output is None:
                 raise WiimDeviceException(f"Unsupported output mode: {output_mode}")
@@ -1665,15 +1700,29 @@ class WiimDevice:
             self._output_mode = output_mode
             return
 
-        DISPLAY_TO_COMMAND = {mode.display_name: mode.cmd for mode in AudioOutputHwMode}  # type: ignore[attr-defined]
-
-        http_mode_val = DISPLAY_TO_COMMAND[output_mode]
-        if any(key in self._udn for key in AUDIO_AUX_MODE_IDS) and http_mode_val == 7:
-            http_mode_val = 2
+        if is_mini:
+            if output_mode == "Line Out":
+                output_mode = _MINI_OUTPUT_NAMES[2]
+            command_map = {name: cmd for cmd, name in _MINI_OUTPUT_NAMES.items()}
+            command_map["Other Out"] = 64
+            if output_mode not in command_map:
+                raise WiimDeviceException(f"Unsupported output mode: {output_mode}")
+            http_mode_val = command_map[output_mode]
+        else:
+            display_to_command = {
+                mode.display_name: mode.cmd  # type: ignore[attr-defined]
+                for mode in AudioOutputHwMode
+            }
+            http_mode_val = display_to_command[output_mode]
+            if (
+                any(key in self._udn for key in AUDIO_AUX_MODE_IDS)
+                and http_mode_val == 7
+            ):
+                http_mode_val = 2
         if http_mode_val > 0 and http_mode_val != 64 and self._http_api:
             try:
                 await self._http_command_ok(
-                    WiimHttpCommand.AUDIO_OUTPUT_HW_MODE_SET, http_mode_val
+                    WiimHttpCommand.AUDIO_OUTPUT_HW_MODE_SET, str(http_mode_val)
                 )
                 self._output_mode = output_mode
             except WiimRequestException as e:
@@ -2074,6 +2123,8 @@ class WiimDevice:
     @property
     def supported_input_modes(self) -> tuple[str, ...]:
         """Return this device's supported input mode display names."""
+        if self._is_wiim_mini:
+            return tuple(_MINI_INPUT_COMMANDS)
         if self._input_capabilities is not None:
             return tuple(self._input_capabilities)
         model_name = self._supported_model_name()
@@ -2093,6 +2144,8 @@ class WiimDevice:
     @property
     def supported_output_modes(self) -> tuple[str, ...]:
         """Return the supported output mode display names for the device."""
+        if self._is_wiim_mini:
+            return (*_MINI_OUTPUT_NAMES.values(), "Other Out")
         if self._output_capabilities is not None:
             return tuple(dict.fromkeys((*self._output_capabilities, "Other Out")))
         model_name = self._supported_model_name()
@@ -2297,6 +2350,8 @@ class WiimDevice:
 
     async def get_audio_output_hw_mode(self) -> str | None:
         """Fetch this device's hardware output independently of its group."""
+        if self._is_wiim_mini:
+            return await self._get_mini_audio_output_mode()
 
         if self._output_capabilities is not None:
             try:
@@ -2374,6 +2429,23 @@ class WiimDevice:
         ):
             self._output_mode = "Other Out"
 
+        return self._output_mode
+
+    async def _get_mini_audio_output_mode(self) -> str:
+        """Read the Mini's output, giving Bluetooth priority over wired output."""
+        response = await self._http_request(WiimHttpCommand.AUDIO_OUTPUT_HW_MODE)
+        if response.get("source") in (1, "1"):
+            self._output_mode = "Other Out"
+            return self._output_mode
+
+        try:
+            hardware = int(response["hardware"])
+        except (KeyError, TypeError, ValueError) as err:
+            raise WiimInvalidDataException(
+                "Invalid Mini hardware output mode", data=str(response)
+            ) from err
+
+        self._output_mode = _MINI_OUTPUT_NAMES.get(hardware, "Other Out")
         return self._output_mode
 
     async def async_get_current_media(self) -> WiimMediaMetadata | None:
