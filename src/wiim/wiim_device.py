@@ -656,7 +656,8 @@ class WiimDevice:
         )
         if not last_change_sv or last_change_sv.value is None:
             SDK_LOGGER.debug(
-                "Device: No LastChange in PlayQueue event or value is None."
+                "Device %s: No LastChange in AVTransport event or value is None.",
+                self.name,
             )
             return
         self._mark_upnp_event_received()
@@ -665,7 +666,8 @@ class WiimDevice:
             event_data = parse_last_change_event(str(last_change_sv.value), SDK_LOGGER)
         except Exception as e:
             SDK_LOGGER.error(
-                "Device %s: Error parsing PlayQueue LastChange event: %s. Data: %s",
+                "Device %s: Error parsing AVTransport LastChange event: %s. Data: %s",
+                self.name,
                 e,
                 last_change_sv.value,
                 exc_info=True,
@@ -699,7 +701,8 @@ class WiimDevice:
         )
         if not last_change_sv or last_change_sv.value is None:
             SDK_LOGGER.debug(
-                "Device: No LastChange in PlayQueue event or value is None."
+                "Device %s: No LastChange in RenderingControl event or value is None.",
+                self.name,
             )
             return
         self._mark_upnp_event_received()
@@ -708,7 +711,8 @@ class WiimDevice:
             event_data = parse_last_change_event(str(last_change_sv.value), SDK_LOGGER)
         except Exception as e:
             SDK_LOGGER.error(
-                "Device: Error parsing PlayQueue LastChange event: %s. Data: %s",
+                "Device %s: Error parsing RenderingControl LastChange event: %s. Data: %s",
+                self.name,
                 e,
                 last_change_sv.value,
                 exc_info=True,
@@ -869,7 +873,8 @@ class WiimDevice:
         )
         if not last_change_sv or last_change_sv.value is None:
             SDK_LOGGER.debug(
-                "Device: No LastChange in PlayQueue event or value is None."
+                "Device %s: No LastChange in PlayQueue event or value is None.",
+                self.name,
             )
             return
         self._mark_upnp_event_received()
@@ -878,7 +883,8 @@ class WiimDevice:
             event_data = parse_last_change_event(str(last_change_sv.value), SDK_LOGGER)
         except Exception as e:
             SDK_LOGGER.error(
-                "Device: Error parsing PlayQueue LastChange event: %s. Data: %s",
+                "Device %s: Error parsing PlayQueue LastChange event: %s. Data: %s",
+                self.name,
                 e,
                 last_change_sv.value,
                 exc_info=True,

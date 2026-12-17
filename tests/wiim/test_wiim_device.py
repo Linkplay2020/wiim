@@ -954,3 +954,40 @@ class TestSubscriptionRenewal:
         assert await device._renew_subscriptions() is False
         assert device._available is False
         assert device._event_handler_started is False
+
+
+@pytest.mark.parametrize(
+    ("handler", "service_name"),
+    [
+        ("_internal_handle_av_transport_event", "AVTransport"),
+        ("_internal_handle_rendering_control_event", "RenderingControl"),
+        ("_internal_handle_play_queue_event", "PlayQueue"),
+    ],
+)
+def test_lastchange_parse_error_is_logged(caplog, handler, service_name):
+    """A LastChange that fails to parse is logged with the device and service."""
+    device = _device_with_subscribed_services()
+    variable = MagicMock()
+    variable.name = "LastChange"
+    variable.value = "<Event/>"
+
+    with (
+        patch(
+            "wiim.wiim_device.parse_last_change_event",
+            side_effect=ValueError("bad event"),
+        ),
+        caplog.at_level(logging.ERROR),
+        pytest.raises(ValueError, match="bad event"),
+    ):
+        getattr(device, handler)(MagicMock(), [variable])
+
+    messages = [
+        record.getMessage()
+        for record in caplog.records
+        if record.levelno == logging.ERROR
+    ]
+    expected = (
+        f"Device WiiM Woonkamer: Error parsing {service_name} LastChange event:"
+        " bad event. Data: <Event/>"
+    )
+    assert messages == [expected]
